@@ -1,0 +1,156 @@
+%% AUTOMATIC POWER FACTOR CORRECTION (APFC) - 3 STAGE DEMONSTRATION
+% Single-phase, 230 V RMS, 50 Hz, 7.2 kW inductive load.
+
+
+clear; clc; close all;
+
+%% System specifications
+Vrms       = 230;          % Supply voltage RMS (V)
+f          = 50;           % Supply frequency (Hz)
+w          = 2*pi*f;
+Pload      = 7200;         % Active load power (W)
+PF_initial = 0.65;         % Initial lagging power factor
+PF_target  = 0.95;         % Desired lagging power factor
+nStages    = 3;
+
+%% Calculate load and capacitor-bank ratings
+Qload = Pload * tan(acos(PF_initial));       % Initial inductive reactive power
+Qtarget = Pload * tan(acos(PF_target));       % Reactive power at target PF
+Qstage = (Qload - Qtarget)/nStages;           % kvar per stage, var
+Cstage = Qstage/(w*Vrms^2);                   % Single-phase shunt capacitance
+
+fprintf('\n========== APFC SYSTEM DESIGN ==========\n');
+fprintf('Supply             : %.1f V RMS, %.1f Hz\n', Vrms, f);
+fprintf('Load               : %.2f kW\n', Pload/1000);
+fprintf('Initial PF         : %.3f lagging\n', PF_initial);
+fprintf('Initial Q          : %.3f kVAR\n', Qload/1000);
+fprintf('Target PF          : %.3f lagging\n', PF_target);
+fprintf('Required capacitor : %.3f kVAR\n', (Qload-Qtarget)/1000);
+fprintf('Each stage         : %.3f kVAR, %.1f uF\n', Qstage/1000, Cstage*1e6);
+fprintf('Total capacitance  : %.1f uF\n', nStages*Cstage*1e6);
+fprintf('========================================\n\n');
+
+%% Simulation settings
+Ts       = 1e-4;            % Time step (s)
+Tstop    = 1.0;             % Total simulation time (s)
+t        = 0:Ts:Tstop;
+N        = numel(t);
+tConnect = 0.20;            % Enable automatic correction after 0.20 s
+controlPeriod = 0.02;       % Controller update interval (s)
+hysteresis = 0.08;          % kvar deadband around a stage transition
+Qstage_kvar = Qstage/1000;
+
+% Logged signals
+stageCount = zeros(1,N);
+PFlog      = zeros(1,N);
+Plog       = zeros(1,N);
+Qlog       = zeros(1,N);
+Vwave      = zeros(1,N);
+Iwave      = zeros(1,N);
+QbankLog   = zeros(1,N);
+
+%% Run the APFC controller and ideal single-phase waveform model
+nOn = 0;
+nextControlTime = tConnect;
+
+for k = 1:N
+    tk = t(k);
+
+    % Three-stage controller: select the nearest number of stages needed
+    % to bring reactive power close to the target. Positive Q is inductive.
+    if tk >= tConnect && tk + 0.5*Ts >= nextControlTime
+        Qnet_kvar = (Qload - nOn*Qstage)/1000;
+        error_kvar = Qnet_kvar - Qtarget/1000;
+
+        % Add/remove one stage at a time with a deadband to avoid chatter.
+        if error_kvar > (0.5*Qstage_kvar + hysteresis) && nOn < nStages
+            nOn = nOn + 1;
+        elseif error_kvar < -(0.5*Qstage_kvar + hysteresis) && nOn > 0
+            nOn = nOn - 1;
+        end
+        nextControlTime = nextControlTime + controlPeriod;
+    end
+
+    Qbank = nOn*Qstage;
+    Qnet = Qload - Qbank;
+    Snet = hypot(Pload,Qnet);
+    PFnow = Pload/Snet;
+    phi = atan2(Qnet,Pload);       % Positive angle = lagging current
+    Irms = Snet/Vrms;
+
+    % Ideal sinusoidal source and load current
+    Vwave(k) = sqrt(2)*Vrms*sin(w*tk);
+    Iwave(k) = sqrt(2)*Irms*sin(w*tk - phi);
+
+    stageCount(k) = nOn;
+    PFlog(k) = PFnow;
+    Plog(k) = Pload/1000;
+    Qlog(k) = Qnet/1000;
+    QbankLog(k) = Qbank/1000;
+end
+
+%% Display final performance
+PFfinal = PFlog(end);
+Qfinal = Qlog(end);
+fprintf('========== SIMULATION RESULT ==========\n');
+fprintf('Final stages ON    : %d of %d\n', stageCount(end), nStages);
+fprintf('Final PF           : %.4f %s\n', PFfinal, ...
+    ternary(Qfinal >= 0,'lagging','leading'));
+fprintf('Final reactive power: %.3f kVAR\n', Qfinal);
+fprintf('Reactive reduction : %.1f %%\n', ...
+    100*(Qload/1000 - Qfinal)/(Qload/1000));
+fprintf('=======================================\n\n');
+
+%% Plots
+figure('Name','Three-Stage APFC System','Color','w');
+
+subplot(3,2,1);
+plot(t,Vwave,'LineWidth',1.0); hold on;
+plot(t,Iwave,'LineWidth',1.0);
+grid on; xlim([0 min(Tstop,0.12)]);
+xlabel('Time (s)'); ylabel('Instantaneous value');
+title('Supply voltage and load current');
+legend('Voltage (V)','Current (A)','Location','best');
+
+subplot(3,2,2);
+plot(t,PFlog,'LineWidth',1.5); hold on;
+yline(PF_target,'--','Target PF = 0.95');
+grid on; ylim([0.5 1.02]);
+xlabel('Time (s)'); ylabel('Power factor');
+title('Automatic power-factor correction');
+
+subplot(3,2,3);
+plot(t,Qlog,'LineWidth',1.5); hold on;
+yline(Qtarget/1000,'--','Target Q');
+grid on;
+xlabel('Time (s)'); ylabel('Reactive power (kVAR)');
+title('Net reactive power');
+
+subplot(3,2,4);
+stairs(t,stageCount,'LineWidth',1.5);
+grid on; ylim([-0.2 nStages+0.5]); yticks(0:nStages);
+xlabel('Time (s)'); ylabel('Stages ON');
+title('Automatic capacitor-stage switching');
+
+subplot(3,2,5);
+plot(t,Plog,'LineWidth',1.5);
+grid on;
+xlabel('Time (s)'); ylabel('Active power (kW)');
+title('Active power');
+
+subplot(3,2,6);
+plot(t,QbankLog,'LineWidth',1.5);
+grid on;
+xlabel('Time (s)'); ylabel('Capacitor output (kVAR)');
+title('Capacitor-bank compensation');
+
+sgtitle('Automatic Power Factor Correction - 3 Stage APFC');
+
+%% Local helper function
+function out = ternary(condition,a,b)
+if condition
+    out = a;
+else
+    out = b;
+end
+end
